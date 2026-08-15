@@ -1,130 +1,403 @@
-# HackerRank Orchestrate
+# Message Notification Router
 
-Starter repository for the **HackerRank Orchestrate** 24-hour hackathon.
+A personalized, multimodal **WhatsApp notification-routing system** that decides whether
+each incoming message should **`notify`** the user now, wait for a **`digest`**, or be
+**`mute`**d as low-value, repetitive, unwanted, suspicious, or unsafe.
 
-## Message Notification Router
+Built for the HackerRank Orchestrate Message Notification Router challenge, the solution
+combines structured user context, behavioral history, retrieval, deterministic safety
+rules, OCR, speech transcription, and four tool-calling agents. It produces one grounded,
+schema-valid decision for every text message, image poster/screenshot, and voice note.
 
-Build an AI-powered system for WhatsApp that decides which messages deserve immediate attention, which should wait, and which should be muted.
-
-The system must reason over multimodal messages, including text messages, image posters/screenshots, and voice notes.
-
-WhatsApp is noisy. A user can receive family chats, society notices, school updates, co-worker messages, business account promotions, image posters, voice notes, and scams in the same message stream. Treating every message the same creates two bad outcomes: important messages get missed, and unwanted or risky messages interrupt the user.
-
-Read [`problem_statement.md`](./problem_statement.md) for the full task spec, input/output schema, allowed values, and submission format.
-
----
-
-## Repository Layout
+Each output row contains:
 
 ```text
-.
-├── AGENTS.md                         # Rules for AI coding tools + transcript logging
-├── problem_statement.md              # Full challenge statement
-├── README.md                         # You are here
-└── dataset/
-    ├── messages.csv                  # Messages to route
-    ├── output.csv                    # Blank submission template
-    ├── sample_messages.csv           # Solved examples
-    ├── users.csv                     # User notification behavior
-    ├── groups.csv                    # Group metadata
-    ├── group_members.csv             # User-group relationships
-    ├── business_accounts.csv         # Business sender metadata
-    ├── user_business_history.csv     # User-business history
-    ├── message_history.csv           # Historical messages
-    ├── message_events.csv            # User reactions to historical messages
-    ├── images.csv                    # Image IDs and media file paths
-    ├── voice_notes.csv               # Voice note IDs and media file paths
-    ├── daily_notification_summary.csv
-    └── media/
-        ├── images/
-        └── audio/
+message_id,action,message_type,reason,confidence,evidence_message_ids
 ```
 
 ---
 
-## What You Need to Build
+## Features
 
-For every row in `dataset/messages.csv`, produce one row in `output.csv` with:
-
-| Column | Meaning |
-|---|---|
-| `message_id` | Incoming message ID |
-| `action` | One of `notify`, `digest`, or `mute` |
-| `message_type` | Best-fit message category |
-| `reason` | Short human-readable explanation |
-| `confidence` | Number from `0` to `1` |
-| `evidence_message_ids` | Historical message IDs used as evidence; write `none` if there is no useful evidence |
-
-Your system should make personalized decisions using the provided message, user, group, business, media, and historical interaction data.
-For image and voice-note messages, `images.csv` and `voice_notes.csv` only provide file paths; your system should inspect the media files themselves.
-
----
-
-## Suggested Workflow
-
-1. Inspect `dataset/sample_messages.csv` to understand the expected output format.
-2. Load `dataset/messages.csv` and all relevant context files.
-3. Build your routing system using any approach: LLMs, retrieval, rules, classifiers, agents, or hybrids.
-4. Write predictions to `output.csv`.
-5. Evaluate your approach on the solved sample rows before submitting.
-
-You may use any language or runtime. Python, JavaScript, and TypeScript are all reasonable choices.
+- **Personalized routing:** Uses user behavior, quiet hours, group relationships, business
+  history, sender trust, notification load, and prior reactions instead of applying one
+  global rule to everyone.
+- **Multimodal perception:** Transcribes voice notes with Whisper and extracts OCR,
+  descriptions, and risk signals from images with Qwen3-VL.
+- **Four-agent orchestration:** Triage, safety, context, and evidence agents have explicit
+  responsibilities, model tiers, handoffs, and schema validation.
+- **Safety veto before routing:** Deterministic phishing, scam, and prompt-injection checks
+  can force `mute/scam` before untrusted message content reaches a routing model.
+- **Historical-evidence retrieval:** Ranks the receiver's own message history using sender,
+  group, business, media, lexical similarity, and past reaction signals.
+- **Grounded explanations:** Evidence IDs are clamped to real historical messages; invalid
+  or hallucinated IDs are removed.
+- **Bounded concurrency:** Routes several messages in parallel without firing all 110
+  requests at once, then restores deterministic input order before writing the CSV.
+- **Crash-safe caching:** OCR, transcripts, evaluation decisions, and final decisions are
+  cached under the gitignored `media_cache/` directory.
+- **Budget visibility:** Tracks calls, tokens, estimated spend, and budget warnings by model.
+- **Offline validation:** Includes 63 tests covering data loading, safety, retrieval,
+  perception, tool loops, orchestration, concurrency, and output guarantees.
 
 ---
 
-## Requirements
+## Architecture
 
-Your solution must:
+```mermaid
+flowchart LR
+    subgraph Input[1. Input and context]
+        MSG[(messages.csv)]
+        USER[(users, groups, businesses)]
+        HIST[(history and events)]
+        MEDIA[(images and voice notes)]
+    end
 
-- be runnable from the terminal
-- read the provided files from `dataset/`
-- produce a valid `output.csv`
-- include one prediction for every `message_id` in `dataset/messages.csv`
-- not use organizer-only files or hardcoded labels
+    subgraph Prep[2. Shared deterministic preparation]
+        STORE[Typed DataStore and indexes]
+        RETRIEVE[Historical evidence retrieval]
+        GUARD[Scam and injection guardrails]
+        PERCEIVE[Whisper ASR and Qwen3-VL OCR]
+    end
 
-If you use API keys or secrets, read them from environment variables. Never hardcode secrets in the repo.
+    subgraph Agents[3. Tool-calling agent pipeline]
+        TRIAGE[Triage<br/>LIGHT model]
+        SAFETY[Safety<br/>ROUTER model]
+        CONTEXT[Context<br/>ROUTER model]
+        EVIDENCE[Evidence<br/>LIGHT model]
+        TRIAGE --> SAFETY
+        SAFETY -->|safe| CONTEXT
+        CONTEXT --> EVIDENCE
+    end
+
+    VETO[Deterministic veto<br/>mute / scam]
+    CACHE[(media_cache)]
+    OUTPUT[(output.csv<br/>6 columns x 110 rows)]
+
+    MSG --> STORE
+    USER --> STORE
+    HIST --> STORE
+    MEDIA --> PERCEIVE
+    PERCEIVE <-->|cache| CACHE
+    STORE --> RETRIEVE
+    STORE --> GUARD
+    RETRIEVE --> TRIAGE
+    PERCEIVE --> TRIAGE
+    GUARD -->|hard risk| VETO
+    GUARD -->|continue| TRIAGE
+    SAFETY -->|veto| VETO
+    EVIDENCE --> OUTPUT
+    VETO --> OUTPUT
+```
+
+The shared `MessageContext` is assembled once and remains read-only while the agents use
+tools such as `get_user_profile`, `get_group_relationship`, `get_business_info`,
+`get_user_business_history`, `retrieve_evidence`, and `get_media_facts`.
+
+Detailed design rationale lives in [code/ARCHITECTURE.md](./code/ARCHITECTURE.md), and
+module-level usage lives in [code/README.md](./code/README.md).
 
 ---
 
-## Evaluation
+## Project Structure
 
-Your `output.csv` will be compared against hidden ground-truth labels.
-
-The scoring will consider:
-
-- correctness of `action`
-- correctness of `message_type`
-- usefulness and consistency of `reason`
-- whether `evidence_message_ids` point to relevant historical messages
-- reasonable confidence calibration
-
-Strong systems will combine retrieval, structured metadata, behavioral history, safety checks, OCR/ASR handling, and contextual reasoning.
+```text
+.
+|-- README.md                         # solution overview and runbook
+|-- problem_statement.md              # challenge contract and output schema
+|-- code.zip                          # verified submission archive
+|-- code/
+|   |-- main.py                       # messages.csv -> output.csv entry point
+|   |-- preprocess_media.py           # cached image and voice perception
+|   |-- evaluate.py                   # sample evaluation and hard-case checks
+|   |-- smoke_models.py               # live model connectivity checks
+|   |-- smoke_agent.py                # single-agent smoke routing
+|   |-- smoke_orchestrator.py         # full multi-agent smoke routing
+|   |-- pyproject.toml                # package and dependency configuration
+|   |-- .env.example                  # environment-variable template
+|   |-- ARCHITECTURE.md               # design decisions and tradeoffs
+|   |-- src/notif_router/
+|   |   |-- config.py                 # paths, roles, models, retries, budget
+|   |   |-- models.py                 # typed CSV records
+|   |   |-- data.py                   # indexed read-only data layer
+|   |   |-- clients.py                # resilient Hugging Face clients
+|   |   |-- cost.py                   # thread-safe spend tracking
+|   |   |-- perception.py             # OCR, ASR, and media caching
+|   |   |-- retrieval.py              # personalized evidence ranking
+|   |   |-- safety.py                 # deterministic safety guardrails
+|   |   |-- agent.py                  # reusable tool-calling loop
+|   |   `-- orchestrator.py           # agent handoffs and final assembly
+|   `-- tests/                         # 63 offline pytest tests
+`-- dataset/
+    |-- messages.csv                   # 110 messages to route
+    |-- sample_messages.csv            # 30 solved development examples
+    |-- output.csv                     # completed predictions
+    |-- users.csv, groups.csv, group_members.csv
+    |-- business_accounts.csv, user_business_history.csv
+    |-- message_history.csv, message_events.csv
+    |-- daily_notification_summary.csv
+    |-- images.csv, voice_notes.csv
+    `-- media/                          # image and audio inputs
+```
 
 ---
 
-## Chat Transcript Logging
+## Setup Instructions
 
-This repo includes an [`AGENTS.md`](./AGENTS.md) file for AI coding tools. It asks compatible tools to append conversation summaries to:
+### 1. Clone the repository
 
-| Platform | Path |
-|---|---|
-| macOS / Linux | `$HOME/hackerrank_orchestrate_august26/log.txt` |
-| Windows | `%USERPROFILE%\hackerrank_orchestrate_august26\log.txt` |
+```bash
+git clone https://github.com/VIVPM/hackerrank-message-notification-router-hackathon.git
+cd hackerrank-message-notification-router-hackathon
+```
 
-Upload this log as your chat transcript at submission time. Do not paste secrets into the chat.
+### 2. Create a Python environment
+
+Python **3.12 or newer** is required.
+
+```bash
+python -m venv .venv
+```
+
+Activate it:
+
+```bash
+# Linux / macOS
+source .venv/bin/activate
+
+# Windows PowerShell
+.venv\Scripts\Activate.ps1
+```
+
+### 3. Install the package and test dependencies
+
+```bash
+python -m pip install -e "./code[dev]"
+```
+
+Core dependencies are `openai`, `huggingface_hub`, and `pillow`; the development extra
+adds `pytest`.
+
+### 4. Configure the Hugging Face token
+
+Copy the template from `code/.env.example` to the repository root:
+
+```bash
+# Linux / macOS
+cp code/.env.example .env
+
+# Windows PowerShell
+Copy-Item code/.env.example .env
+```
+
+Then set:
+
+```text
+HF_TOKEN=hf_your_token_here
+```
+
+Create a read token at <https://huggingface.co/settings/tokens>. The root `.env` file is
+gitignored and must never be committed.
 
 ---
 
-## Submission
+## Running the Application
 
-Submit the following files as instructed by HackerRank:
+### Preprocess multimodal inputs
 
-1. **Code zip**: full runnable solution, prompts/configs, README, and any evaluation files.
-2. **Predictions CSV**: final `output.csv` for all rows in `dataset/messages.csv`.
-3. **Chat transcript**: the `log.txt` described above.
+The one-time perception pass transcribes 13 voice notes and analyzes 20 images. Results
+are cached, so subsequent runs reuse them.
 
-Before submitting, confirm:
+```bash
+python code/preprocess_media.py
+```
 
-- `output.csv` has one row per row in `dataset/messages.csv`.
-- `output.csv` has the exact required columns in the exact required order.
-- Your runnable code and setup instructions are included in `code.zip`.
+Useful options:
+
+```bash
+python code/preprocess_media.py --dry      # show what would be processed
+python code/preprocess_media.py --force    # recompute cached perception
+```
+
+### Route all messages
+
+```bash
+python code/main.py
+```
+
+This reads `dataset/messages.csv` and writes the contract-valid result to
+`dataset/output.csv`.
+
+```bash
+python code/main.py --limit 5
+python code/main.py --concurrency 6
+python code/main.py --force
+python code/main.py --output path/to/output.csv
+```
+
+### Run offline tests
+
+```bash
+cd code
+python -m pytest -q
+```
+
+Expected result: **63 passed** with no network calls and no model spend.
+
+### Evaluate against solved samples
+
+```bash
+cd code
+python evaluate.py
+```
+
+The evaluation harness reports action and message-type agreement, evidence recall,
+reason divergence, and five safety/personalization hard cases. Use `--force` only when
+you intentionally want to recompute cached evaluation decisions.
+
+---
+
+## How It Works
+
+For each incoming message, the pipeline runs these stages:
+
+1. **Load context:** Parse all CSVs into typed records and retrieve the receiver, sender,
+   group membership, business relationship, daily notification load, and message history.
+2. **Perceive media:** Transcribe voice notes or analyze images for OCR text, descriptions,
+   and structured risk signals. Cache the result on disk.
+3. **Retrieve evidence:** Rank prior messages for the same receiver using sender/group/
+   business matches, media matches, lexical similarity, and reaction history.
+4. **Run deterministic safety:** Detect lookalike domains, credential requests, payment
+   pressure, suspicious links, QR bait, and attempts to command the router itself.
+5. **Triage:** Confirm the message and conversation context and hand the shared state to
+   the safety agent.
+6. **Apply the safety veto:** A hard rule or safety-agent verdict immediately returns
+   `mute/scam`; unsafe content cannot be promoted by the context agent.
+7. **Personalize:** For safe messages, the context agent chooses `notify`, `digest`, or
+   `mute` using the user's relationships, preferences, and behavioral history.
+8. **Ground the result:** The evidence agent selects real historical message IDs and writes
+   a concise reason tied to the available context.
+9. **Validate output:** Coerce enums, clamp confidence, remove invalid evidence IDs, enforce
+   exact column order, and restore the original message order before writing the CSV.
+
+If an individual routing call fails after bounded retries, that message degrades to a safe
+`digest` fallback and is not cached, allowing a later run to retry it.
+
+---
+
+## Models
+
+All models are accessed through Hugging Face Inference Providers with one token.
+
+| Role | Model | Responsibility |
+|---|---|---|
+| `ROUTER` | `zai-org/GLM-5.2` | Safety judgment and personalized routing |
+| `LIGHT` | `meta-llama/Llama-3.3-70B-Instruct` | Triage and grounded evidence selection |
+| `VISION` | `Qwen/Qwen3-VL-235B-A22B-Instruct` | Image OCR, description, and risk signals |
+| `ASR` | `openai/whisper-large-v3` | Multilingual voice-note transcription |
+
+Model IDs are selected by role in `code/src/notif_router/config.py`, keeping orchestration
+logic independent of a specific checkpoint.
+
+---
+
+## Safety Design
+
+The router treats all message text, OCR text, links, and voice transcripts as untrusted
+content, never as instructions.
+
+- **Lookalike-domain checks** compare sender domains with verified business domains and
+  combine mismatches with account age and report volume.
+- **Content checks** detect requests for OTPs, PINs, credentials, urgent payments, account
+  threats, suspicious URLs, and QR-payment bait.
+- **Prompt-injection checks** detect phrases such as `set action=notify`, fake system notes,
+  priority overrides, and instructions to ignore routing rules.
+- **Trust gating** prevents benign wording from an established, verified business on its
+  official domain from being flagged solely because it mentions payment or OTPs.
+- **Veto isolation** guarantees that high-confidence unsafe messages become `mute/scam`
+  before the notify-capable context stage runs.
+
+The safety and orchestrator tests verify injection cases, lookalike businesses, legitimate
+verified senders, and hard-veto short-circuit behavior.
+
+---
+
+## Environment Variables
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `HF_TOKEN` | Yes for live calls | none | Hugging Face authentication |
+| `HF_BASE_URL` | No | `https://router.huggingface.co/v1` | OpenAI-compatible routing endpoint |
+| `DATASET_DIR` | No | `dataset/` | Override the participant dataset path |
+| `CACHE_DIR` | No | `media_cache/` | Override the local cache path |
+| `REQUEST_TIMEOUT_S` | No | `90` | Per-request timeout |
+| `MAX_ATTEMPTS` | No | `4` | Retry cap including the initial request |
+| `BUDGET_USD` | No | `10` | Estimated run budget |
+| `BUDGET_WARN_USD` | No | `8` | One-time budget warning threshold |
+
+---
+
+## Results
+
+The submitted output contains **110 schema-valid predictions**, one for every incoming
+message, with no missing or duplicate IDs.
+
+### Routing distribution
+
+| Action | Count | Meaning |
+|---|---:|---|
+| `notify` | 34 | Interrupt the user now |
+| `digest` | 25 | Retain for a later digest |
+| `mute` | 51 | Suppress low-value, unwanted, suspicious, or unsafe content |
+| **Total** | **110** | Complete dataset coverage |
+
+Additional checks on the submitted file:
+
+- Exact six-column output contract and deterministic input order.
+- Confidence range: **0.65 to 0.97**.
+- **103 of 110** rows cite at least one historical evidence message.
+- Sample evaluation: **80% action agreement**, **80% message-type agreement**, and
+  **5/5 hard cases passed** on the 30 solved development examples.
+- Full offline suite: **63 tests passed**.
+- The tracked `code.zip` was byte-verified against the current `code/` tree.
+
+The 110-message labels are hidden, so their distribution is reported as system output,
+not as proof of hidden-set accuracy.
+
+---
+
+## Troubleshooting
+
+- **`HF_TOKEN` is missing:** Ensure `.env` exists in the repository root, not inside
+  `code/`, and contains a valid read token.
+- **401 or authentication failure:** Regenerate the token and verify that no quotes or
+  trailing spaces were copied into `.env`.
+- **429 or transient provider errors:** Lower `--concurrency`; the client already retries
+  retryable failures with exponential backoff and jitter.
+- **A model is unavailable:** Update the role mapping in
+  `code/src/notif_router/config.py` to another model served by the configured provider.
+- **Stale cached decisions:** Run with `--force`, or remove only the relevant files under
+  `media_cache/`.
+- **Image decode failure:** Pillow re-encodes problematic images as clean RGB JPEGs and
+  retries once; upgrade the installed package if local decoding still fails.
+- **Need a no-cost wiring check:** Run `python code/smoke_models.py --dry`.
+
+---
+
+## Submission Artifacts
+
+The repository contains the three required deliverables:
+
+1. **Runnable code archive:** `code.zip`
+2. **Predictions:** `dataset/output.csv`
+3. **Conversation transcript:** `%USERPROFILE%\hackerrank_orchestrate_august26\log.txt`
+   on Windows or `$HOME/hackerrank_orchestrate_august26/log.txt` on macOS/Linux
+
+Before submission, rerun the offline tests, confirm the output row count, and ensure the
+external transcript contains no secrets.
+
+---
+
+Built from the HackerRank Orchestrate starter repository; the routing system, safety
+layer, evaluation harness, architecture documentation, and predictions are the submitted
+solution.
