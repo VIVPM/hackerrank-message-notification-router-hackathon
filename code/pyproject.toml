@@ -1,0 +1,23 @@
+[project]
+name = "notif-router"
+version = "0.1.0"
+description = "Message Notification Router — HackerRank Orchestrate"
+requires-python = ">=3.12"
+# Data layer is pure stdlib; model clients use openai (chat/vision) + huggingface_hub (ASR).
+dependencies = ["openai>=1.40", "huggingface_hub>=0.24", "pillow>=10"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.pyright]
+extraPaths = ["src"]
