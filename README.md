@@ -45,49 +45,67 @@ message_id,action,message_type,reason,confidence,evidence_message_ids
 ## Architecture
 
 ```mermaid
-flowchart LR
-    subgraph Input[1. Input and context]
-        MSG[(messages.csv)]
-        USER[(users, groups, businesses)]
-        HIST[(history and events)]
-        MEDIA[(images and voice notes)]
+graph LR
+    %% Input
+    subgraph Input [1. Input]
+        MSG[("📨 messages.csv<br>110 messages")]
+        REL[("👥 users · groups<br>businesses")]
+        HIST[("🕒 message history<br>+ events")]
+        MEDIA[("🖼️ images<br>🔊 voice notes")]
     end
 
-    subgraph Prep[2. Shared deterministic preparation]
-        STORE[Typed DataStore and indexes]
-        RETRIEVE[Historical evidence retrieval]
-        GUARD[Scam and injection guardrails]
-        PERCEIVE[Whisper ASR and Qwen3-VL OCR]
+    %% Load + perception
+    subgraph Load [2. Load & Perceive]
+        STORE["🗂️ typed DataStore<br>indexed lookups"]
+        ASR["🔊 Whisper large-v3<br>transcribe"]
+        VIS["👁️ Qwen3-VL-235B<br>OCR + describe"]
     end
 
-    subgraph Agents[3. Tool-calling agent pipeline]
-        TRIAGE[Triage<br/>LIGHT model]
-        SAFETY[Safety<br/>ROUTER model]
-        CONTEXT[Context<br/>ROUTER model]
-        EVIDENCE[Evidence<br/>LIGHT model]
-        TRIAGE --> SAFETY
-        SAFETY -->|safe| CONTEXT
-        CONTEXT --> EVIDENCE
+    %% Deterministic assembly
+    subgraph Prep [3. Context Assembly — deterministic]
+        RET["🔍 evidence retrieval<br>ranked history"]
+        GUARD["🛡️ scam + injection<br>risk flags"]
+        FACTS["📑 media facts<br>transcript · OCR · risk<br>cached on disk"]
+        CTX["📦 MessageContext<br>read-only"]
+        RET --> CTX
+        GUARD --> CTX
+        FACTS --> CTX
     end
 
-    VETO[Deterministic veto<br/>mute / scam]
-    CACHE[(media_cache)]
-    OUTPUT[(output.csv<br/>6 columns x 110 rows)]
+    %% Agents
+    subgraph Agents [4. Agent Pipeline — orchestrated handoffs]
+        TRI["🏷️ Triage<br>LIGHT · Llama-3.3-70B"]
+        SAF["🛡️ Safety<br>ROUTER · GLM-5.2"]
+        CON["🎯 Context<br>ROUTER · GLM-5.2"]
+        EVI["🧾 Evidence<br>LIGHT · Llama-3.3-70B"]
+        TRI --> SAF
+        SAF -->|safe| CON
+        CON --> EVI
+    end
+
+    %% Output
+    subgraph Output [5. Output]
+        OUT[("📄 output.csv<br>6 columns × 110 rows")]
+    end
 
     MSG --> STORE
-    USER --> STORE
+    REL --> STORE
     HIST --> STORE
-    MEDIA --> PERCEIVE
-    PERCEIVE <-->|cache| CACHE
-    STORE --> RETRIEVE
+    MEDIA --> ASR
+    MEDIA --> VIS
+    STORE --> RET
     STORE --> GUARD
-    RETRIEVE --> TRIAGE
-    PERCEIVE --> TRIAGE
-    GUARD -->|hard risk| VETO
-    GUARD -->|continue| TRIAGE
-    SAFETY -->|veto| VETO
-    EVIDENCE --> OUTPUT
-    VETO --> OUTPUT
+    ASR --> FACTS
+    VIS --> FACTS
+    CTX --> TRI
+    SAF -->|veto · mute/scam| OUT
+    EVI --> OUT
+
+    style Input fill:#e1f5fe,stroke:#01579b
+    style Load fill:#fff3e0,stroke:#e65100
+    style Prep fill:#e8f5e9,stroke:#1b5e20
+    style Agents fill:#f3e5f5,stroke:#6a1b9a
+    style Output fill:#fce4ec,stroke:#880e4f
 ```
 
 The shared `MessageContext` is assembled once and remains read-only while the agents use
@@ -398,6 +416,5 @@ external transcript contains no secrets.
 
 ---
 
-Built from the HackerRank Orchestrate starter repository; the routing system, safety
-layer, evaluation harness, architecture documentation, and predictions are the submitted
-solution.
+*Forked from the [interviewstreet/hackerrank-orchestrate-august26](https://github.com/interviewstreet/hackerrank-orchestrate-august26)
+starter repo; the `code/` agent, design docs, and outputs are my own work.*
