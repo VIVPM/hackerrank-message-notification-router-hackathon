@@ -1,14 +1,4 @@
-"""Routing agent: GLM-5.2 as a real tool-calling loop.
-
-Flow per incoming message:
-  1. Deterministic safety pre-check. If hard_mute (scam or prompt-injection), route
-     mute/scam WITHOUT the LLM — an injection can never reach the model to flip it.
-  2. Otherwise run a tool-calling loop: the model calls context/evidence tools, then
-     returns strict JSON. Invalid JSON is repaired-and-retried within the iteration cap.
-
-Every result is validated; evidence IDs are sanitised against real history; the loop
-always yields a row (safe fallback) so no message is ever dropped.
-"""
+# Routing agent: GLM-5.2 as a real tool-calling loop
 from __future__ import annotations
 
 import json
@@ -35,6 +25,7 @@ MAX_ITERS = 6
 logger = logging.getLogger("notif_router.agent")
 
 
+# Defines the routing result class.
 @dataclass(frozen=True, slots=True)
 class RoutingResult:
     message_id: str
@@ -43,9 +34,10 @@ class RoutingResult:
     reason: str
     confidence: float
     evidence_message_ids: str
-    source: str          # "safety_hard_mute" | "agent" | "fallback"
+    source: str
     iterations: int
 
+# Handles to row.
     def to_row(self) -> dict:
         return {
             "message_id": self.message_id,
@@ -88,7 +80,7 @@ CONFIDENCE: calibrate. Clear notify/mute ~0.85-0.95; typical digest ~0.75-0.85; 
 """
 
 
-# --------------------------------------------------------------------- tools
+
 TOOL_SCHEMAS = [
     {"type": "function", "function": {
         "name": "get_user_profile",
@@ -123,12 +115,14 @@ TOOL_SCHEMAS = [
 ]
 
 
+# Handles cache json.
 def _cache_json(path: Path) -> Optional[dict]:
     if path.exists():
         return json.loads(path.read_text(encoding="utf-8"))
     return None
 
 
+# Handles media facts.
 def _media_facts(message: Message) -> Optional[dict]:
     if not message.media_id:
         return None
@@ -139,15 +133,18 @@ def _media_facts(message: Message) -> Optional[dict]:
     return None
 
 
+# Handles media text.
 def _media_text(facts: Optional[dict]) -> str:
     if not facts:
         return ""
-    if "text" in facts:  # audio
+    if "text" in facts:
         return facts.get("text", "")
     return " ".join(p for p in (facts.get("ocr_text", ""), facts.get("description", "")) if p)
 
 
+# Handles build registry.
 def _build_registry(store: DataStore, message: Message, media_facts: Optional[dict], media_text: str) -> dict[str, Callable]:
+# Handles get user profile.
     def get_user_profile(**_):
         u = store.get_user(message.user_id)
         if not u:
@@ -158,6 +155,7 @@ def _build_registry(store: DataStore, message: Message, media_facts: Optional[di
             "notifications_dismissed_30d": u.notifications_dismissed_30d, "messages_reported_30d": u.messages_reported_30d,
         }
 
+# Handles get group relationship.
     def get_group_relationship(**_):
         if not message.group_id:
             return {"note": "not a group message"}
@@ -174,6 +172,7 @@ def _build_registry(store: DataStore, message: Message, media_facts: Optional[di
             "sender_is_admin": (sender.role == "admin") if sender else False,
         }
 
+# Handles get business info.
     def get_business_info(**_):
         if not message.business_id:
             return {"note": "not a business message"}
@@ -187,6 +186,7 @@ def _build_registry(store: DataStore, message: Message, media_facts: Optional[di
             "account_age_days": b.account_age_days, "user_reports_30d": b.user_reports_30d,
         }
 
+# Handles get user business history.
     def get_user_business_history(**_):
         if not message.business_id:
             return {"note": "not a business message"}
@@ -200,6 +200,7 @@ def _build_registry(store: DataStore, message: Message, media_facts: Optional[di
             "messages_dismissed_30d": h.messages_dismissed_30d, "messages_replied_30d": h.messages_replied_30d,
         }
 
+# Handles retrieve evidence tool.
     def retrieve_evidence_tool(**kwargs):
         top_k = int(kwargs.get("top_k") or 6)
         cands = retrieve_evidence(store, message, incoming_text=media_text, top_k=top_k)
@@ -210,6 +211,7 @@ def _build_registry(store: DataStore, message: Message, media_facts: Optional[di
                               "muted": c.muted, "reported": c.reported},
         } for c in cands]
 
+# Handles get media facts.
     def get_media_facts(**_):
         if not media_facts:
             return {"note": "no media"}
@@ -225,7 +227,8 @@ def _build_registry(store: DataStore, message: Message, media_facts: Optional[di
     }
 
 
-# --------------------------------------------------------------- json + schema
+
+# Handles extract json.
 def _extract_json(text: str) -> Optional[dict]:
     if not text:
         return None
@@ -242,6 +245,7 @@ def _extract_json(text: str) -> Optional[dict]:
     return None
 
 
+# Handles validate.
 def _validate(obj: dict) -> list[str]:
     errs = []
     if obj.get("action") not in ACTIONS:
@@ -260,6 +264,7 @@ def _validate(obj: dict) -> list[str]:
     return errs
 
 
+# Handles sanitize evidence.
 def _sanitize_evidence(raw, store: DataStore) -> str:
     if isinstance(raw, list):
         parts = [str(x) for x in raw]
@@ -269,7 +274,8 @@ def _sanitize_evidence(raw, store: DataStore) -> str:
     return ";".join(dict.fromkeys(kept)) if kept else "none"
 
 
-# ---------------------------------------------------------------- loop helpers
+
+# Handles assistant entry.
 def _assistant_entry(msg, tool_calls) -> dict:
     return {
         "role": "assistant",
@@ -282,6 +288,7 @@ def _assistant_entry(msg, tool_calls) -> dict:
     }
 
 
+# Handles dispatch.
 def _dispatch(registry: dict[str, Callable], tc) -> dict:
     logger.info("tool_call %s(%s)", tc.function.name, tc.function.arguments or "")
     fn = registry.get(tc.function.name)
@@ -295,10 +302,11 @@ def _dispatch(registry: dict[str, Callable], tc) -> dict:
         args = {}
     try:
         return {"result": fn(**args)}
-    except Exception as exc:  # noqa: BLE001 — tool errors must not kill the loop
+    except Exception as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
+# Handles initial user.
 def _initial_user(message: Message, safety: SafetyReport, media_text: str) -> str:
     flags = {k: v for k, v in {
         "prompt_injection": safety.prompt_injection,
@@ -326,6 +334,7 @@ def _initial_user(message: Message, safety: SafetyReport, media_text: str) -> st
     )
 
 
+# Handles finalize.
 def _finalize(obj: dict, message: Message, store: DataStore, source: str, iterations: int) -> RoutingResult:
     return RoutingResult(
         message_id=message.message_id,
@@ -336,6 +345,7 @@ def _finalize(obj: dict, message: Message, store: DataStore, source: str, iterat
     )
 
 
+# Handles deterministic mute.
 def _deterministic_mute(store, message, safety, media_text) -> RoutingResult:
     cands = retrieve_evidence(store, message, incoming_text=media_text, top_k=5)
     neg = [c.message_id for c in cands if (c.reported or c.muted or c.dismissed)][:3]
@@ -353,6 +363,7 @@ def _deterministic_mute(store, message, safety, media_text) -> RoutingResult:
     )
 
 
+# Handles fallback.
 def _fallback(message, note: str) -> RoutingResult:
     return RoutingResult(
         message_id=message.message_id, action="digest", message_type="unknown",
@@ -361,6 +372,7 @@ def _fallback(message, note: str) -> RoutingResult:
     )
 
 
+# Handles route message.
 def route_message(store: DataStore, message: Message, *, chat: Optional[Callable] = None,
                   max_iters: int = MAX_ITERS) -> RoutingResult:
     chat = chat or llm_client.chat

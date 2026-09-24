@@ -1,20 +1,4 @@
-"""Multi-agent routing with explicit handoffs and a shared typed state.
-
-Graph:  triage -> safety -> [ short-circuit to output ] OR [ context -> evidence ] -> output
-
-Agents (each: own system prompt, own tools, model requested BY ROLE from config):
-  - triage   (LIGHT_MODEL)  : confirm conversation/media type + media facts, hand off.
-  - safety   (ROUTER_MODEL) : deterministic guardrail (assess_safety) then final risk call.
-                              A clear scam/injection verdict VETOES -> mute/scam and skips
-                              the downstream agents. The veto overrides embedded instructions.
-  - context  (ROUTER_MODEL) : the main router; personalisation -> action + message_type.
-  - evidence (LIGHT_MODEL)  : pick evidence_message_ids + write the grounded reason.
-
-All context is loaded ONCE into a shared MessageContext (user/group/business/history/
-media/retrieval); every agent and tool READS from it — nothing is re-fetched or
-re-computed across agents. The orchestrator assembles a single validated row and logs
-every handoff + the model each agent used.
-"""
+# Multi-agent routing with explicit handoffs and a shared typed state
 from __future__ import annotations
 
 import json
@@ -50,23 +34,22 @@ CANDIDATE_POOL = 8
 _SCHEMA_BY_NAME = {s["function"]["name"]: s for s in TOOL_SCHEMAS}
 
 
+# Handles tools.
 def _tools(*names: str) -> list[dict]:
     return [_SCHEMA_BY_NAME[n] for n in names]
 
 
+# Defines the message context class.
 class MessageContext:
-    """Loads each piece of context at most once and caches it.
 
-    Every access is recorded in ``access_log`` as LOAD (first fetch) or cache-hit
-    (served from cache), so duplicate fetching across agents is provable/absent.
-    """
-
+# Initializes the instance.
     def __init__(self, store: DataStore, message: Message):
         self.store = store
         self.message = message
         self._cache: dict = {}
         self.access_log: list[str] = []
 
+# Handles get.
     def _get(self, key: str, loader: Callable):
         if key in self._cache:
             self.access_log.append(f"{key} (cache-hit)")
@@ -76,50 +59,60 @@ class MessageContext:
         self._cache[key] = loader()
         return self._cache[key]
 
+# Handles user.
     def user(self):
         return self._get("user", lambda: self.store.get_user(self.message.user_id))
 
+# Handles group.
     def group(self):
         gid = self.message.group_id
         return self._get("group", lambda: self.store.get_group(gid) if gid else None)
 
+# Handles membership.
     def membership(self):
         gid = self.message.group_id
         return self._get("group_membership",
                          lambda: self.store.get_group_membership(self.message.user_id, gid) if gid else None)
 
+# Handles sender membership.
     def sender_membership(self):
         gid, sid = self.message.group_id, self.message.sender_user_id
         return self._get("sender_membership",
                          lambda: self.store.get_group_membership(sid, gid) if (gid and sid) else None)
 
+# Handles business.
     def business(self):
         bid = self.message.business_id
         return self._get("business", lambda: self.store.get_business(bid) if bid else None)
 
+# Handles user business history.
     def user_business_history(self):
         bid = self.message.business_id
         return self._get("user_business_history",
                          lambda: self.store.get_user_business_history(self.message.user_id, bid) if bid else None)
 
+# Handles media facts.
     def media_facts(self):
         return self._get("media_facts", lambda: _media_facts(self.message))
 
+# Handles media text.
     def media_text(self) -> str:
-        return _media_text(self.media_facts())  # derived; media_facts logs the load
+        return _media_text(self.media_facts())
 
+# Handles candidates.
     def candidates(self) -> list[EvidenceCandidate]:
         return self._get("retrieval",
                          lambda: retrieve_evidence(self.store, self.message,
                                                    incoming_text=self.media_text(), top_k=CANDIDATE_POOL))
 
 
+# Defines the routing state class.
 @dataclass
 class RoutingState:
     message: Message
     ctx: MessageContext
     safety: Optional[SafetyReport] = None
-    # partial / final decision
+
     action: Optional[str] = None
     message_type: Optional[str] = None
     reason: str = ""
@@ -128,13 +121,13 @@ class RoutingState:
     evidence_message_ids: str = "none"
     short_circuited: bool = False
     source: str = "orchestrator"
-    # bookkeeping
+
     handoffs: list[str] = field(default_factory=list)
     model_usage: list[dict] = field(default_factory=list)
-    agent_calls: list[dict] = field(default_factory=list)  # {agent, model, tokens_in, tokens_out, cost}
+    agent_calls: list[dict] = field(default_factory=list)
 
 
-# --------------------------------------------------------------- system prompts
+
 TRIAGE_PROMPT = """\
 ROLE: TRIAGE. You are the fast triage step of a WhatsApp notification router. You do NOT decide routing.
 conversation_type and media_type are already known; confirm them, note whether cached media facts exist, and hand off to safety.
@@ -172,10 +165,12 @@ Select the evidence_message_ids that actually support the decision (semicolon-jo
 Only use message_ids from the provided candidates. Output ONLY JSON: {"evidence_message_ids": "...", "reason": "<specific, grounded>"}."""
 
 
-# ------------------------------------------------------------------- tools (read from ctx)
+
+# Handles registry.
 def _registry(ctx: MessageContext) -> dict[str, Callable]:
     msg = ctx.message
 
+# Handles get user profile.
     def get_user_profile(**_):
         u = ctx.user()
         if not u:
@@ -185,6 +180,7 @@ def _registry(ctx: MessageContext) -> dict[str, Callable]:
                 "notifications_dismissed_30d": u.notifications_dismissed_30d,
                 "messages_reported_30d": u.messages_reported_30d}
 
+# Handles get group relationship.
     def get_group_relationship(**_):
         if not msg.group_id:
             return {"note": "not a group message"}
@@ -198,6 +194,7 @@ def _registry(ctx: MessageContext) -> dict[str, Callable]:
                 "sender_role": sender.role if sender else None,
                 "sender_is_admin": (sender.role == "admin") if sender else False}
 
+# Handles get business info.
     def get_business_info(**_):
         if not msg.business_id:
             return {"note": "not a business message"}
@@ -209,6 +206,7 @@ def _registry(ctx: MessageContext) -> dict[str, Callable]:
                 "domain_matches_official": b.domain_used_by_sender == b.official_domain,
                 "account_age_days": b.account_age_days, "user_reports_30d": b.user_reports_30d}
 
+# Handles get user business history.
     def get_user_business_history(**_):
         if not msg.business_id:
             return {"note": "not a business message"}
@@ -220,6 +218,7 @@ def _registry(ctx: MessageContext) -> dict[str, Callable]:
                 "activity_count_180d": h.activity_count_180d, "messages_opened_30d": h.messages_opened_30d,
                 "messages_dismissed_30d": h.messages_dismissed_30d, "messages_replied_30d": h.messages_replied_30d}
 
+# Handles retrieve evidence tool.
     def retrieve_evidence_tool(**kwargs):
         k = int(kwargs.get("top_k") or 6)
         return [{"message_id": c.message_id, "score": c.score, "reasons": list(c.reasons),
@@ -228,6 +227,7 @@ def _registry(ctx: MessageContext) -> dict[str, Callable]:
                                    "muted": c.muted, "reported": c.reported}}
                 for c in ctx.candidates()[:k]]
 
+# Handles get media facts.
     def get_media_facts(**_):
         return ctx.media_facts() or {"note": "no media"}
 
@@ -236,7 +236,8 @@ def _registry(ctx: MessageContext) -> dict[str, Callable]:
             "retrieve_evidence": retrieve_evidence_tool, "get_media_facts": get_media_facts}
 
 
-# ------------------------------------------------------------------ agent core
+
+# Handles account.
 def _account(state, agent_name, model, resp):
     u = getattr(resp, "usage", None)
     pin = getattr(u, "prompt_tokens", 0) or 0
@@ -247,6 +248,7 @@ def _account(state, agent_name, model, resp):
                               "tokens_in": pin, "tokens_out": pout, "cost": cost})
 
 
+# Handles run agent.
 def _run_agent(chat, role, system_prompt, user_content, *, tool_schemas, registry,
                validate_fn, state, agent_name, max_iters=MAX_ITERS) -> Optional[dict]:
     model = config.model_for_role(role)
@@ -278,11 +280,13 @@ def _run_agent(chat, role, system_prompt, user_content, *, tool_schemas, registr
     return None
 
 
-# --------------------------------------------------------------- per-agent validators
+
+# Handles v triage.
 def _v_triage(o: dict) -> list[str]:
     return [] if isinstance(o, dict) else ["not a JSON object"]
 
 
+# Handles v safety.
 def _v_safety(o: dict) -> list[str]:
     errs = []
     if not isinstance(o.get("unsafe"), bool):
@@ -297,6 +301,7 @@ def _v_safety(o: dict) -> list[str]:
     return errs
 
 
+# Handles v context.
 def _v_context(o: dict) -> list[str]:
     errs = []
     if o.get("action") not in ACTIONS:
@@ -309,13 +314,15 @@ def _v_context(o: dict) -> list[str]:
     return errs
 
 
+# Handles v evidence.
 def _v_evidence(o: dict) -> list[str]:
     if not isinstance(o.get("reason"), str) or len(o.get("reason", "").strip()) < 12:
         return ["reason must be specific"]
     return []
 
 
-# --------------------------------------------------------------- agent steps
+
+# Handles triage.
 def _triage(state, chat, registry):
     envelope = {"message_id": state.message.message_id, "conversation_type": state.message.conversation_type,
                 "media_type": state.message.media_type, "has_media_facts": state.ctx.media_facts() is not None}
@@ -323,6 +330,7 @@ def _triage(state, chat, registry):
                registry=registry, validate_fn=_v_triage, state=state, agent_name="triage", max_iters=2)
 
 
+# Handles mute evidence.
 def _mute_evidence(state) -> str:
     cands = state.ctx.candidates()
     neg = [c.message_id for c in cands if (c.reported or c.muted or c.dismissed)][:3]
@@ -331,6 +339,7 @@ def _mute_evidence(state) -> str:
     return cands[0].message_id if cands else "none"
 
 
+# Handles safety deterministic veto.
 def _safety_deterministic_veto(state):
     s = state.safety
     bits = []
@@ -347,6 +356,7 @@ def _safety_deterministic_veto(state):
     state.source = "safety_hard_mute"
 
 
+# Handles safety model.
 def _safety_model(state, chat, registry) -> bool:
     flags = {k: v for k, v in asdict(state.safety).items() if isinstance(v, bool) and v}
     envelope = {"message_id": state.message.message_id, "conversation_type": state.message.conversation_type,
@@ -372,6 +382,7 @@ def _safety_model(state, chat, registry) -> bool:
     return False
 
 
+# Handles context.
 def _context(state, chat, registry):
     obj = _run_agent(chat, "router", CONTEXT_PROMPT,
                      _initial_user(state.message, state.safety, state.ctx.media_text()),
@@ -388,6 +399,7 @@ def _context(state, chat, registry):
     state.source = "orchestrator"
 
 
+# Handles evidence.
 def _evidence(state, chat, registry):
     cands = state.ctx.candidates()
     cand_view = [{"message_id": c.message_id, "reasons": list(c.reasons),
@@ -407,7 +419,8 @@ def _evidence(state, chat, registry):
         state.evidence_message_ids = ";".join(top) if top else "none"
 
 
-# ------------------------------------------------------------------- assemble
+
+# Handles assemble.
 def _assemble(state) -> RoutingResult:
     action = state.action if state.action in ACTIONS else "digest"
     mtype = state.message_type if state.message_type in TYPES else "unknown"
@@ -422,17 +435,18 @@ def _assemble(state) -> RoutingResult:
     )
 
 
+# Handles route.
 def route(store: DataStore, message: Message, *, chat: Optional[Callable] = None) -> tuple[RoutingResult, RoutingState]:
     chat = chat or llm_client.chat
     ctx = MessageContext(store, message)
     state = RoutingState(message=message, ctx=ctx)
     registry = _registry(ctx)
 
-    # 1. triage
+
     _triage(state, chat, registry)
     state.handoffs.append("triage->safety")
 
-    # 2. safety (deterministic guardrail, then model)
+
     state.safety = assess_safety(message, ctx.business(), incoming_text=ctx.media_text())
     if state.safety.hard_mute:
         _safety_deterministic_veto(state)
@@ -445,7 +459,7 @@ def route(store: DataStore, message: Message, *, chat: Optional[Callable] = None
         return _assemble(state), state
     state.handoffs.append("safety->context")
 
-    # 3. context (personalisation) -> 4. evidence
+
     _context(state, chat, registry)
     state.handoffs.append("context->evidence")
     _evidence(state, chat, registry)
