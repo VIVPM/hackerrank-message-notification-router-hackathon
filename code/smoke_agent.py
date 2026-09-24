@@ -1,27 +1,21 @@
-"""Live smoke for the routing agent: route a few real messages end-to-end.
-
-  python smoke_agent.py            # default sample (mix of group/business/injection)
-  python smoke_agent.py msg_003 msg_023 msg_107
-  python smoke_agent.py --dry      # show which path each would take, no network
-
-Prints each decision, the source path (agent / safety_hard_mute), and spend.
-"""
+# Live smoke for the routing agent: route a few real messages end-to-end
 import logging
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
-from notif_router.agent import route_message  # noqa: E402
-from notif_router.cost import print_spend_summary  # noqa: E402
-from notif_router.data import DataStore  # noqa: E402
-from notif_router.safety import assess_safety  # noqa: E402
+from notif_router.agent import route_message
+from notif_router.cost import print_spend_summary
+from notif_router.data import DataStore
+from notif_router.safety import assess_safety
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
-DEFAULT = ["msg_003", "msg_023", "msg_013", "msg_107"]  # work / business / greeting-forward / injection
+DEFAULT = ["msg_003", "msg_023", "msg_013", "msg_107"]
 
 
+# Handles main.
 def main(ids, dry):
     store = DataStore.load()
     for mid in ids:

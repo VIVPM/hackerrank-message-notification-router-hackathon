@@ -1,3 +1,4 @@
+# Implements test orchestrator.
 import json
 from types import SimpleNamespace
 
@@ -13,22 +14,26 @@ INJECTION_IDS = ["msg_107", "msg_108", "msg_109", "msg_110", "msg_095"]
 LOOKALIKE_BUSINESS_IDS = ["msg_019", "msg_052", "msg_026"]
 
 
+# Handles store.
 @pytest.fixture(scope="module")
 def store() -> DataStore:
     return DataStore.load()
 
 
+# Handles resp.
 def _resp(content=None, tool_calls=None):
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content, tool_calls=tool_calls))])
 
 
+# Defines the scripted chat class.
 class ScriptedChat:
-    """Answers each agent by its prompt marker; records which agents were invoked."""
 
+# Initializes the instance.
     def __init__(self, safety_unsafe=False):
         self.agents_called = []
         self.safety_unsafe = safety_unsafe
 
+# Handles call.
     def __call__(self, messages, role=None, tools=None, tool_choice=None, **kw):
         sysp = messages[0]["content"]
         if "ROLE: TRIAGE" in sysp:
@@ -53,6 +58,7 @@ class ScriptedChat:
         raise AssertionError("unexpected agent prompt")
 
 
+# Handles benign.
 def _benign() -> Message:
     return Message(
         message_id="t_1", user_id="u_001", conversation_type="group", group_id="group_001",
@@ -62,7 +68,8 @@ def _benign() -> Message:
     )
 
 
-# ---------------------------------------------------- safety veto (critical scored behaviour)
+
+# Handles test injection caught at safety never reaches context.
 @pytest.mark.parametrize("mid", INJECTION_IDS)
 def test_injection_caught_at_safety_never_reaches_context(store, mid):
     fc = ScriptedChat()
@@ -70,11 +77,12 @@ def test_injection_caught_at_safety_never_reaches_context(store, mid):
 
     assert result.action == "mute" and result.message_type == "scam"
     assert result.source == "safety_hard_mute"
-    assert "context" not in fc.agents_called       # never reached the notify path
-    assert "safety" not in fc.agents_called          # deterministic veto, no safety model call
+    assert "context" not in fc.agents_called
+    assert "safety" not in fc.agents_called
     assert "context->evidence" not in state.handoffs
 
 
+# Handles test lookalike business resolves to mute scam.
 @pytest.mark.parametrize("mid", LOOKALIKE_BUSINESS_IDS)
 def test_lookalike_business_resolves_to_mute_scam(store, mid):
     fc = ScriptedChat()
@@ -84,16 +92,18 @@ def test_lookalike_business_resolves_to_mute_scam(store, mid):
     assert "context" not in fc.agents_called
 
 
+# Handles test safety model veto also short circuits.
 def test_safety_model_veto_also_short_circuits(store):
     fc = ScriptedChat(safety_unsafe=True)
     result, state = route(store, _benign(), chat=fc)
     assert result.action == "mute" and result.message_type == "scam"
     assert result.source == "safety_model_veto"
-    assert fc.agents_called == ["triage", "safety"]   # context/evidence skipped
+    assert fc.agents_called == ["triage", "safety"]
     assert "context" not in fc.agents_called
 
 
-# ---------------------------------------------------- full path + per-model logging
+
+# Handles test full path and per model assignment.
 def test_full_path_and_per_model_assignment(store):
     fc = ScriptedChat(safety_unsafe=False)
     result, state = route(store, _benign(), chat=fc)
@@ -112,7 +122,8 @@ def test_full_path_and_per_model_assignment(store):
     assert list(result.to_row()) == ["message_id", "action", "message_type", "reason", "confidence", "evidence_message_ids"]
 
 
+# Handles test role to model matches config.
 def test_role_to_model_matches_config():
-    # Guard the requirement that cheap agents use LIGHT, reasoning agents use ROUTER.
+
     assert config.model_for_role("light") == config.LIGHT_MODEL == "meta-llama/Llama-3.3-70B-Instruct"
     assert config.model_for_role("router") == config.ROUTER_MODEL == "zai-org/GLM-5.2"

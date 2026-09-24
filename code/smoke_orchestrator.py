@@ -1,12 +1,4 @@
-"""Live smoke for the multi-agent orchestrator.
-
-  python smoke_orchestrator.py --limit 5      # first 5 messages
-  python smoke_orchestrator.py msg_013 msg_107
-
-Prints, per message: handoffs + which model each agent used + the decision.
-Then: the data-load sequence for the FIRST message (proves single-load), and a
-per-agent x per-model call/token/cost table (proves the LIGHT/ROUTER split).
-"""
+# Live smoke for the multi-agent orchestrator
 import logging
 import sys
 from collections import defaultdict
@@ -14,16 +6,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
-from notif_router import config  # noqa: E402
-from notif_router.cost import print_spend_summary  # noqa: E402
-from notif_router.data import DataStore  # noqa: E402
-from notif_router.orchestrator import route  # noqa: E402
+from notif_router import config
+from notif_router.cost import print_spend_summary
+from notif_router.data import DataStore
+from notif_router.orchestrator import route
 
 logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
 
 DEFAULT = ["msg_013", "msg_003", "msg_107"]
 
 
+# Handles select.
 def _select(store, args):
     limit = None
     ids = []
@@ -37,6 +30,7 @@ def _select(store, args):
     return ids or DEFAULT
 
 
+# Handles main.
 def main(args):
     store = DataStore.load()
     ids = _select(store, args)

@@ -1,26 +1,19 @@
-"""One-shot: perceive all voice notes + images, caching to media_cache/.
-
-  python preprocess_media.py          # process anything not yet cached
-  python preprocess_media.py --force  # recompute everything (re-pays)
-  python preprocess_media.py --dry    # report cached vs to-process, no network
-
-Idempotent: already-cached media is skipped. Logs newly-processed vs cached and
-prints estimated spend at the end.
-"""
+# One-shot: perceive all voice notes + images, caching to media_cache/
 import logging
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
-from notif_router import perception  # noqa: E402
-from notif_router.cost import print_spend_summary  # noqa: E402
-from notif_router.data import DataStore  # noqa: E402
+from notif_router import perception
+from notif_router.cost import print_spend_summary
+from notif_router.data import DataStore
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("preprocess")
 
 
+# Handles process.
 def _process(kind, items, cache_path_fn, perceive_fn, get_path, force, dry):
     new = cached = failed = 0
     for media_id in items:
@@ -37,12 +30,13 @@ def _process(kind, items, cache_path_fn, perceive_fn, get_path, force, dry):
             perceive_fn(media_id, get_path(media_id), force=force)
             new += 1
             log.info("%s %s: processed", kind, media_id)
-        except Exception as exc:  # noqa: BLE001 — one bad item must not abort the batch
+        except Exception as exc:
             failed += 1
             log.error("%s %s: FAILED %s: %s", kind, media_id, type(exc).__name__, exc)
     return new, cached, failed
 
 
+# Handles main.
 def main(force: bool, dry: bool) -> int:
     store = DataStore.load()
 

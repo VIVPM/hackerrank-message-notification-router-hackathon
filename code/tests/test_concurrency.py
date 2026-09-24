@@ -1,14 +1,17 @@
+# Implements test concurrency.
 from concurrent.futures import ThreadPoolExecutor
 
 from notif_router.cost import CostTracker
 
 
+# Handles test cost tracker is thread safe.
 def test_cost_tracker_is_thread_safe():
     tracker = CostTracker()
     n = 2000
 
+# Handles worker.
     def worker(_):
-        # GLM-5.2 priced 0.60/1M in, 2.00/1M out -> 100 in + 50 out = $0.00016/call
+
         tracker.record_chat("zai-org/GLM-5.2", 100, 50, 0.01)
 
     with ThreadPoolExecutor(max_workers=16) as pool:
@@ -19,9 +22,10 @@ def test_cost_tracker_is_thread_safe():
     assert tracker.tokens_out == 50 * n
     assert tracker.calls_by_model["zai-org/GLM-5.2"] == n
     expected = n * (100 / 1e6 * 0.60 + 50 / 1e6 * 2.00)
-    assert abs(tracker.total_usd - expected) < 1e-6      # no lost updates under contention
+    assert abs(tracker.total_usd - expected) < 1e-6
 
 
+# Handles test bounded pool never exceeds concurrency.
 def test_bounded_pool_never_exceeds_concurrency():
     import threading
     import time
@@ -31,6 +35,7 @@ def test_bounded_pool_never_exceeds_concurrency():
     peak = 0
     lock = threading.Lock()
 
+# Handles work.
     def work(_):
         nonlocal live, peak
         with lock:
@@ -43,4 +48,4 @@ def test_bounded_pool_never_exceeds_concurrency():
     with ThreadPoolExecutor(max_workers=limit) as pool:
         list(pool.map(work, range(40)))
 
-    assert peak <= limit      # semaphore-over-pool bound respected
+    assert peak <= limit
