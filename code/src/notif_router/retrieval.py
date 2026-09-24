@@ -1,12 +1,4 @@
-"""Evidence retrieval: find historical messages relevant to an incoming message.
-
-Scoped to the receiving user's own history, so each candidate carries that user's
-past reaction (opened/replied/dismissed/muted/reported). Candidates are scored by
-combining sender/group/business match, near-duplicate text or media, and reaction
-strength. Feeds both the routing decision and the evidence_message_ids column.
-
-Returns structured EvidenceCandidate objects ranked by score — never prose.
-"""
+# Evidence retrieval: find historical messages relevant to an incoming message
 from __future__ import annotations
 
 import re
@@ -17,13 +9,13 @@ from typing import Optional
 from .data import DataStore
 from .models import Message
 
-# --- scoring weights (tunable) ----------------------------------------------
+
 W_SENDER = 2.0
 W_GROUP = 1.0
 W_BUSINESS = 1.5
 W_MEDIA_DUP = 3.0
-W_TEXT_DUP = 3.0     # scaled by similarity, for near-duplicates (>= 0.8)
-W_TEXT_SIM = 1.0     # scaled by similarity, for looser matches (>= min_text_sim)
+W_TEXT_DUP = 3.0
+W_TEXT_SIM = 1.0
 W_REPORTED = 3.0
 W_MUTED = 2.5
 W_DISMISSED = 1.5
@@ -32,6 +24,7 @@ W_OPENED = 0.3
 NEAR_DUP = 0.8
 
 
+# Defines the evidence candidate class.
 @dataclass(frozen=True, slots=True)
 class EvidenceCandidate:
     message_id: str
@@ -45,16 +38,18 @@ class EvidenceCandidate:
     reported: bool
 
 
+# Handles norm.
 def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").lower()).strip()
 
 
+# Handles tokens.
 def _tokens(norm_text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", norm_text))
 
 
+# Handles similarity.
 def _similarity(a_norm: str, a_tokens: set[str], b_norm: str) -> float:
-    """Max of char-sequence ratio and token Jaccard (robust to word reordering)."""
     if not a_norm or not b_norm:
         return 0.0
     seq = SequenceMatcher(None, a_norm, b_norm).ratio()
@@ -64,6 +59,7 @@ def _similarity(a_norm: str, a_tokens: set[str], b_norm: str) -> float:
     return max(seq, jac)
 
 
+# Handles retrieve evidence.
 def retrieve_evidence(
     store: DataStore,
     message: Message,
@@ -72,11 +68,6 @@ def retrieve_evidence(
     top_k: int = 8,
     min_text_sim: float = 0.6,
 ) -> list[EvidenceCandidate]:
-    """Ranked historical evidence for ``message`` and its receiving user.
-
-    ``incoming_text`` overrides message.message_text for similarity — pass a voice
-    transcript or image OCR here so media messages still match on content.
-    """
     receiver = message.user_id
     text = incoming_text if incoming_text is not None else message.message_text
     inc_norm = _norm(text)
@@ -111,8 +102,8 @@ def retrieve_evidence(
             score += W_TEXT_SIM * sim
             reasons.append(f"similar_text({sim:.2f})")
 
-        # A candidate needs at least one context link to the incoming message;
-        # a reaction alone (to an unrelated message) is not evidence.
+
+
         if not reasons:
             continue
 

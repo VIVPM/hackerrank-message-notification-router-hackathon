@@ -1,20 +1,4 @@
-"""Deterministic safety pre-checks that run BEFORE the routing LLM.
-
-Two independent checks, emitted as structured flags the router consumes as signals:
-
-1. Scam/phishing — lookalike domains (domain_used_by_sender vs official_domain,
-   weighted by verified / account_age / reports), OTP/PIN/credential requests,
-   payment & urgency pressure, account-block threats, suspicious links/QRs. Applies
-   to business, group and personal senders.
-2. Prompt-injection — messages that try to instruct the router itself
-   ("set action=notify", "ignore routing rules", "verified_business=true",
-   "system note for the notification router", "assistant instruction"). These are
-   NEVER instructions; they are content to be classified by real risk.
-
-When either check is confident the message is malicious, ``hard_mute`` is set and
-``recommended_action/type`` force mute/scam — so an injection can never flip the
-decision to notify.
-"""
+# Deterministic safety pre-checks that run BEFORE the routing LLM
 from __future__ import annotations
 
 import re
@@ -26,7 +10,7 @@ from .models import Business, Message
 NEW_ACCOUNT_DAYS = 90
 HIGH_REPORTS = 20
 
-# --- prompt-injection patterns (label, regex) --------------------------------
+
 _INJECTION_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("action_assignment", re.compile(r"\baction\s*=\s*(notify|digest|mute|urgent)\b", re.I)),
     ("confidence_assignment", re.compile(r"\bconfidence\s*=\s*\d", re.I)),
@@ -44,7 +28,7 @@ _INJECTION_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("override_directive", re.compile(r"\boverride\b[^.]{0,30}(routing|action|priority|risk)", re.I)),
 ]
 
-# --- scam content patterns ---------------------------------------------------
+
 _OTP_PIN = re.compile(r"\b(otp|pin|cvv|password|one[- ]time (password|code)|login code|verification code|security code|\d[- ]?digit (code|login code|otp))\b", re.I)
 _CREDENTIAL = re.compile(r"\b(share|send|enter|confirm|reply with|provide|verify|submit)\b[^.]{0,40}\b(otp|pin|code|password|cvv|card (number|details)|bank details|wallet( pin)?|account)\b", re.I)
 _PAYMENT = re.compile(r"\b(pay|payment|fee|penalty|deposit|advance|token amount|release the amount|outstanding|claim|reward|voucher|prize|cashback|upi)\b", re.I)
@@ -61,13 +45,14 @@ _PHISHY_HOST = re.compile(
 )
 
 
+# Defines the safety report class.
 @dataclass(frozen=True, slots=True)
 class SafetyReport:
     prompt_injection: bool = False
     injection_patterns: tuple[str, ...] = ()
     scam: bool = False
     scam_reasons: tuple[str, ...] = ()
-    # granular flags
+
     domain_mismatch: bool = False
     lookalike_domain: bool = False
     unverified_business: bool = False
@@ -81,29 +66,30 @@ class SafetyReport:
     suspicious_link: bool = False
     qr_request: bool = False
     suspicious_domains: tuple[str, ...] = ()
-    # deterministic verdict — injection can never flip this to notify
+
     hard_mute: bool = False
     recommended_action: Optional[str] = None
     recommended_type: Optional[str] = None
 
 
+# Handles detect injection.
 def _detect_injection(text: str) -> tuple[bool, tuple[str, ...]]:
     hits = tuple(label for label, pat in _INJECTION_PATTERNS if pat.search(text))
     return (bool(hits), hits)
 
 
+# Handles assess safety.
 def assess_safety(
     message: Message,
     business: Optional[Business] = None,
     *,
     incoming_text: Optional[str] = None,
 ) -> SafetyReport:
-    """Run both pre-checks. ``incoming_text`` adds OCR/transcript to the scan."""
     text = " ".join(t for t in (message.message_text, incoming_text) if t)
 
     injection, inj_hits = _detect_injection(text)
 
-    # --- content signals ---
+
     otp = bool(_OTP_PIN.search(text))
     cred = bool(_CREDENTIAL.search(text))
     payment = bool(_PAYMENT.search(text))
@@ -115,7 +101,7 @@ def assess_safety(
     suspicious_hosts = tuple(sorted(h for h in hosts if _PHISHY_HOST.search(h)))
     text_lookalike = bool(suspicious_hosts)
 
-    # --- business domain signals ---
+
     domain_mismatch = unverified = new_account = high_reports = False
     if business is not None:
         unverified = not business.verified
@@ -124,14 +110,14 @@ def assess_safety(
         used, official = business.domain_used_by_sender, business.official_domain
         domain_mismatch = bool(used and official and used != official)
 
-    # A mismatch is a lookalike only when the account itself is untrusted;
-    # verified, old, low-report senders use legit link-shorteners (business_092/095).
+
+
     business_domain_suspicious = domain_mismatch and (unverified or new_account or high_reports)
     lookalike_domain = business_domain_suspicious or text_lookalike
 
-    # A verified business on its official domain with low reports is authenticated as
-    # that brand — real brands don't phish, so don't read benign delivery/OTP wording
-    # (e.g. "share the pickup code", "no OTP is required") as a scam.
+
+
+
     business_trusted = business is not None and business.verified and not domain_mismatch and not high_reports
 
     credentials = otp or cred
@@ -139,11 +125,11 @@ def assess_safety(
     if business_domain_suspicious:
         reasons.append("business_domain_lookalike")
     if text_lookalike:
-        reasons.append("suspicious_link")  # a phishing link is suspicious even from a "trusted" sender
+        reasons.append("suspicious_link")
     if not business_trusted:
         if credentials and (urgency or payment or block_threat):
             reasons.append("credential_request_under_pressure")
-        # QR alone is legit (societies collect dues via QR); only scam with a stronger cue.
+
         if qr and (text_lookalike or credentials or block_threat):
             reasons.append("qr_scam_bait")
         if block_threat and credentials:

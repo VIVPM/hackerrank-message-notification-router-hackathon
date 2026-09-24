@@ -1,9 +1,4 @@
-"""Perception layer: turn media into text / structured facts, cached to disk.
-
-Every result is cached under config.CACHE_DIR so the paid ASR/vision models are
-never called twice for the same media. Calls are idempotent: a cache hit skips
-the model. Pass ``force=True`` to recompute (e.g. after changing a prompt).
-"""
+# Perception layer: turn media into text / structured facts, cached to disk
 from __future__ import annotations
 
 import json
@@ -18,7 +13,8 @@ from openai import BadRequestError
 from . import config
 from .clients import asr_client, vision_client
 
-# ---------------------------------------------------------------- data models
+
+# Defines the audio perception class.
 @dataclass(frozen=True, slots=True)
 class AudioPerception:
     voice_note_id: str
@@ -26,6 +22,7 @@ class AudioPerception:
     text: str
 
 
+# Defines the risk signals class.
 @dataclass(frozen=True, slots=True)
 class RiskSignals:
     urls: list[str] = field(default_factory=list)
@@ -35,6 +32,7 @@ class RiskSignals:
     payment_pressure: bool = False
     notes: str = ""
 
+# Handles from dict.
     @classmethod
     def from_dict(cls, d: dict) -> "RiskSignals":
         d = d or {}
@@ -48,6 +46,7 @@ class RiskSignals:
         )
 
 
+# Defines the image perception class.
 @dataclass(frozen=True, slots=True)
 class ImagePerception:
     image_id: str
@@ -56,6 +55,7 @@ class ImagePerception:
     description: str
     risk: RiskSignals
 
+# Handles from dict.
     @classmethod
     def from_dict(cls, d: dict) -> "ImagePerception":
         return cls(
@@ -67,29 +67,33 @@ class ImagePerception:
         )
 
 
-# --------------------------------------------------------------------- caching
+
+# Handles audio cache path.
 def audio_cache_path(voice_note_id: str) -> Path:
     return config.CACHE_DIR / "audio" / f"{voice_note_id}.json"
 
 
+# Handles image cache path.
 def image_cache_path(image_id: str) -> Path:
     return config.CACHE_DIR / "images" / f"{image_id}.json"
 
 
+# Handles load.
 def _load(path: Path) -> Optional[dict]:
     if path.exists():
         return json.loads(path.read_text(encoding="utf-8"))
     return None
 
 
+# Handles save.
 def _save(path: Path, obj: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    # ensure_ascii=False keeps Hindi/French readable in the cache files.
+
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+# Handles extract json.
 def _extract_json(text: str) -> Optional[dict]:
-    """Parse a JSON object from a model reply that may be fenced or chatty."""
     if not text:
         return None
     brace = text[text.find("{"): text.rfind("}") + 1] if "{" in text and "}" in text else ""
@@ -105,15 +109,15 @@ def _extract_json(text: str) -> Optional[dict]:
     return None
 
 
-# ------------------------------------------------------------------- perceive
+
+# Handles transcribe voice note.
 def transcribe_voice_note(voice_note_id: str, file_path: str | Path, *, force: bool = False) -> AudioPerception:
-    """Transcribe a voice note (Whisper auto-detects Hindi/Hinglish/French). Cached."""
     path = audio_cache_path(voice_note_id)
     if not force:
         cached = _load(path)
         if cached is not None:
             return AudioPerception(**cached)
-    # transcription (not translation) — keep the spoken language as-is.
+
     text = asr_client.transcribe(file_path)
     per = AudioPerception(voice_note_id=voice_note_id, model=config.ASR_MODEL, text=text.strip())
     _save(path, asdict(per))
@@ -137,8 +141,8 @@ VISION_PROMPT = (
 )
 
 
+# Handles reencode jpeg.
 def _reencode_jpeg(file_path: str | Path) -> str:
-    """Re-save as a clean baseline RGB JPEG; returns a temp path the caller deletes."""
     from PIL import Image
 
     fd, tmp = tempfile.mkstemp(suffix=".jpg")
@@ -147,8 +151,8 @@ def _reencode_jpeg(file_path: str | Path) -> str:
     return tmp
 
 
+# Handles describe with fallback.
 def _describe_with_fallback(file_path: str | Path) -> str:
-    """Describe an image; if the provider 400s on the raw bytes, re-encode and retry once."""
     try:
         return vision_client.describe(file_path, VISION_PROMPT)
     except BadRequestError:
@@ -162,8 +166,8 @@ def _describe_with_fallback(file_path: str | Path) -> str:
                 pass
 
 
+# Handles perceive image.
 def perceive_image(image_id: str, file_path: str | Path, *, force: bool = False) -> ImagePerception:
-    """OCR + describe + risk-signal extraction for one image. Cached."""
     path = image_cache_path(image_id)
     if not force:
         cached = _load(path)
@@ -173,7 +177,7 @@ def perceive_image(image_id: str, file_path: str | Path, *, force: bool = False)
     reply = _describe_with_fallback(file_path)
     data = _extract_json(reply)
     if data is None:
-        # Never crash the batch: cache a degraded record; user can --force later.
+
         per = ImagePerception(
             image_id=image_id,
             model=config.VISION_MODEL,

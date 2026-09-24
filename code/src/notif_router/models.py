@@ -1,8 +1,4 @@
-"""Typed row models for every dataset CSV, plus a generic annotation-driven loader.
-
-Dataclass field names must match CSV column headers exactly; the loader coerces
-each value using the field's type hint (int / bool / str / Optional[...]).
-"""
+# Typed row models for every dataset CSV, plus a generic annotation-driven loader
 from __future__ import annotations
 
 import csv
@@ -15,9 +11,10 @@ T = TypeVar("T")
 _TRUE = {"1", "true", "True", "yes"}
 
 
+# Handles coerce.
 def _coerce(annotation, raw: str):
     origin = get_origin(annotation)
-    if origin is Union:  # Optional[X] == Union[X, None]
+    if origin is Union:
         if raw is None or raw == "":
             return None
         inner = next(a for a in get_args(annotation) if a is not type(None))
@@ -26,17 +23,18 @@ def _coerce(annotation, raw: str):
         return int(raw)
     if annotation is bool:
         return raw.strip() in _TRUE
-    return raw  # str (empty string stays "")
+    return raw
 
 
+# Handles load rows.
 def load_rows(path: Path, cls: type[T]) -> Iterator[T]:
-    """Yield instances of ``cls`` from a CSV, coercing by type hint."""
     hints = get_type_hints(cls)
     with open(path, newline="", encoding="utf-8") as fh:
         for row in csv.DictReader(fh):
             yield cls(**{name: _coerce(hints[name], row[name]) for name in hints})
 
 
+# Defines the user class.
 @dataclass(frozen=True, slots=True)
 class User:
     user_id: str
@@ -47,6 +45,7 @@ class User:
     messages_reported_30d: int
 
 
+# Defines the group class.
 @dataclass(frozen=True, slots=True)
 class Group:
     group_id: str
@@ -58,6 +57,7 @@ class Group:
     messages_30d: int
 
 
+# Defines the group member class.
 @dataclass(frozen=True, slots=True)
 class GroupMember:
     group_id: str
@@ -71,6 +71,7 @@ class GroupMember:
     group_muted_by_user: bool
 
 
+# Defines the business class.
 @dataclass(frozen=True, slots=True)
 class Business:
     business_id: str
@@ -86,6 +87,7 @@ class Business:
     domain_used_by_sender_age_days: Optional[int]
 
 
+# Defines the user business history class.
 @dataclass(frozen=True, slots=True)
 class UserBusinessHistory:
     user_id: str
@@ -101,9 +103,9 @@ class UserBusinessHistory:
     last_reply_at: Optional[str]
 
 
+# Defines the message class.
 @dataclass(frozen=True, slots=True)
 class Message:
-    """Row from messages.csv (to route) and message_history.csv (same schema)."""
     message_id: str
     user_id: str
     conversation_type: str
@@ -117,6 +119,7 @@ class Message:
     forwarded_count: int
 
 
+# Defines the message event class.
 @dataclass(frozen=True, slots=True)
 class MessageEvent:
     user_id: str
@@ -129,6 +132,7 @@ class MessageEvent:
     message_reported: bool
 
 
+# Defines the daily notification summary class.
 @dataclass(frozen=True, slots=True)
 class DailyNotificationSummary:
     user_id: str
